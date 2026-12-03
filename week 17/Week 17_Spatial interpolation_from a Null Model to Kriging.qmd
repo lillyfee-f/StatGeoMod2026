@@ -1,0 +1,782 @@
+---
+title: "Week 17 — Spatial Interpolation: From a Null Model to Kriging"
+subtitle: "Statistical & Geospatial Modelling"
+author: "Lillyfee Mareike Funk"
+date: today
+lang: en-GB
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    code-fold: false
+    code-tools: true
+    code-copy: true
+    embed-resources: true
+    smooth-scroll: true
+execute:
+  warning: false
+  message: false
+---
+
+# How this practical works
+
+*Case study*: you have a network of weather stations scattered across Denmark, each recording has its own Mean Annual Temperature (MAT). Everywhere **between** those stations is unmeasured. Spatial interpolation is the toolkit for turning point observations into continuous surfaces — the same move that underlies every gridded climate product (WorldClim, CHELSA, ERA5) you might use as predictors in a species-distribution or diversity model. This practical builds that toolkit from the ground up, picking up the `sf`/`terra` object handling from the "Working with Spatial Objects in R" practical and putting it to work on a real prediction problem.
+
+Three ideas carry through the whole practical:
+
+1.  A **Null model** — just the overall mean — is the benchmark every interpolation method has to beat. "Better than nothing" is a low bar, but it's the right place to start.
+2.  **Non-geostatistical** methods (Inverse Distance Weighting, Thin-Plate Splines) interpolate using geometry — how close points are — without modelling spatial correlation explicitly.
+3.  **Geostatistical** methods (Kriging) go one step further: they estimate *how* correlation decays with distance (the variogram) and use that model to generate predictions **and** a measure of uncertainty.
+
+Every method is judged the same way throughout: Root Mean Square Error (RMSE), estimated by 5-fold cross-validation, expressed as a percentage improvement over the Null model.
+
+**Self-study**, built around **17 tasks**, same rhythm as the last few practicals:
+
+1.  A short framing explains the idea before any code.
+2.  A task tells you what to load, build, fit, or plot — try it yourself first.
+3.  A collapsed "Live-coding solution" shows one way to do it, with the output and an interpretation of what it actually shows.
+4.  A guiding question asks you to reason about what you found, before moving on.
+
+::: {.callout-tip title="Setting up"}
+```{r}
+#| label: student-install
+#| eval: false
+install.packages(c("sf", "terra", "gstat", "fields", "dismo", "automap",
+                    "tidyterra", "tidyverse", "sp", "raster"))
+```
+
+```{r}
+#| label: setup
+library(sf)         # vector spatial data (simple features)
+library(terra)      # modern raster data structures
+library(gstat)      # IDW and kriging
+library(fields)     # thin-plate splines (Tps)
+library(dismo)      # kfold() for cross-validation folds
+library(automap)    # automatic variogram fitting
+library(tidyterra)  # ggplot2 geoms for terra rasters
+library(tidyverse)  # data wrangling and plotting
+library(sp)         # legacy spatial classes some functions below still need
+library(raster)       # legacy raster classes, ditto
+```
+
+Two data files should be in your working directory:
+
+-   `StationsWithClim.csv` — location, type, and 1970–2000 climate normals (Mean Annual Temperature and Annual Precipitation) for 211 weather stations owned by the Danish Meteorological Institute (DMI), across Denmark and Greenland. (The same table is also hosted at `https://raw.githubusercontent.com/AlejoOrdonez/StaGeoMod2021/main/StationsWithClim.csv`, if you ever need it elsewhere.)
+-   `gadm36_DNK_0_sp.rds` — the national boundary of Denmark, from the [GADM](https://gadm.org) database, saved as a legacy `sp::SpatialPolygonsDataFrame`.
+
+This practical focuses on **Mean Annual Temperature (MAT)**; the same workflow applies unchanged to Annual Precipitation if you want the extra practice.
+:::
+
+# Part A — The Weather Station Network
+
+## Task 1 — Loading and inspecting the station data
+
+::: {.callout-important title="📝 Task 1"}
+Load `StationsWithClim.csv` with `read.csv()`. Check its dimensions and variable names, and tabulate the `Country` column.
+:::
+
+```{r}
+#| label: t1-sol
+getwd() # lokking for my working directory
+setwd("/cloud/project/Data") # doesnt work because posit.cloud resets it everytime for a new code.
+
+DMI.Stations <- read.csv("/cloud/project/Data/StationsWithClim.csv")
+
+
+# Explore the structure of the data frame
+# Dimensions
+summary(DMI.Stations)
+dim(DMI.Stations)
+
+# variable names
+names(DMI.Stations)
+# Tabulate the Country column
+table(DMI.Stations$Country)
+
+```
+
+
+**Guiding question:** `DMI.Stations` is, so far, just a `data.frame` with a `Latitude` and a `Longitude` column. What would you lose by treating it as spatial data without ever converting it to something `sf` or `terra` recognise as spatial?
+
+## Task 2 — From table to spatial points
+
+::: {.callout-important title="📝 Task 2"}
+Convert `DMI.Stations` into an `sf` point object with `st_as_sf()`, using WGS84 (EPSG:4326) as the coordinate reference system. Then filter it down to the Danish stations only.
+:::
+
+```{r}
+#| label: t2-sol
+# Convert to sf object named DMI.Stations.Shp -  for this use the st_as_sf 
+DMI_sf <- st_as_sf(DMI.Stations, coords = c("Longitude", "Latitude"), crs = 4326) 
+
+# Extract the Danish stations into a new object named DMI.DK.Shp
+DMI_dk <- subset(DMI_sf, Country == "DNK")
+
+# How many Danish stations are there?
+nrow(DMI_dk)
+
+# checking the class
+class(DMI_dk)
+
+```
+
+
+**Guiding question:** `class(DMI.DK.Shp)` returns more than one class name (try it). Why would a spatial object need to be more than one thing at once?
+
+"An sf object is two things at once because it has two jobs: it is a table of attributes, and it is a set of geometries."
+
+
+
+## Task 3 — Putting the stations on a map
+
+::: {.callout-important title="📝 Task 3"}
+Load the Denmark boundary from `gadm36_DNK_0_sp.rds` and convert it to an `sf` object. Plot the Danish stations on top of it with `ggplot2`/`geom_sf()`.
+:::
+
+```{r}
+#| label: t3-sol
+# Load the Denmark boundary from the saved RDS file and convert it to an sf object naned DK.bnd
+DK_boundary <- readRDS("/cloud/project/Data/gadm36_DNK_0_sp.rds")
+
+names(DK_boundary) # Check for colum names to see, if there are long and lat columns. There are not
+summary(DK_boundary)
+class(DK_boundary) # Checking what object the boundary file is. It is a spatial Polygon Data frame
+
+DK.bnd <- st_as_sf(DK_boundary) 
+
+
+# check the class of DK.bnd and its CRS
+class(DK.bnd) # Now it is a data.frame and an sf
+st_crs(DK.bnd)
+st_crs(DMI_dk)
+st_crs(DMI_dk) == st_crs(DK.bnd) # Checking if the CRS are the same
+
+# Plot  the Danish stations on top of the Denmark boundary
+
+ggplot() +
+  geom_sf(data = DK.bnd, color = "black") +
+  geom_sf(data = DMI_dk,
+             color = "steelblue", size = 2, alpha = 0.5) +
+  labs(title = "Weatherstations in Denmark", x = "longitude", y = "latitude") +
+  theme_minimal()
+
+```
+
+**Guiding question:** The original version of this workflow built the Denmark outline by downloading a *world* map and cropping it to a bounding box. What's the practical advantage of instead starting from a file that is *already* just Denmark?
+
+# Part B — Exploring and Projecting Temperature
+
+## Task 4 — Ranking stations by Mean Annual Temperature
+
+::: {.callout-important title="📝 Task 4"}
+Sort the Danish stations by `MAT.C` and build a scatter plot of the ranked values.
+:::
+
+```{r}
+#| label: t4-sol
+# Create a new object named MAT.OrderVct that contains the Danish stations sorted by MAT.C
+MAT.OrderVct <- DMI_dk[order(DMI_dk$MAT.C, decreasing = TRUE), ]
+
+# Plot the ranked MAT.C values as a scatter plot, with stations on the x-axis and MAT.C on the y-axis
+class(MAT.OrderVct)
+
+ggplot(data = MAT.OrderVct, aes(x = 1:nrow(MAT.OrderVct), y = MAT.C)) + # with defining x this way I am giving every observation its row number as the x position
+  geom_point() +
+    labs(title = "MAT.C", x = "Station", y = "MAT.C") +
+    theme(axis.text.x = element_text(angle = 90, hjust = 0.5)) +
+  theme_minimal()
+    
+
+
+```
+
+**Guiding question:** A smooth ranked curve with no outliers is reassuring, but it tells you nothing about **where** those temperatures sit relative to each other. What question can a ranked scatter plot never answer, that a map can?
+"A scatterplot doesnt show the spatial relationship between the stations."
+
+## Task 5 — Mapping MAT across Denmark
+
+::: {.callout-important title="📝 Task 5"}
+Build a map of the Danish stations coloured by `MAT.C`, using a diverging colour scale.
+:::
+
+
+```{r}
+#| label: t5-sol
+
+# Build a map of the Danish stations coloured by `MAT.C`, using a diverging colour scale.
+st_crs(MAT.OrderVct)
+
+ggplot() +
+  geom_sf(data = DK.bnd, color = "black") +
+  geom_sf(data = MAT.OrderVct,
+          aes(color = MAT.C),
+          size = 2, alpha = 0.8) +
+  scale_color_gradient2(
+    low = "darkgreen", high = "violet",
+    midpoint = mean(MAT.OrderVct$MAT.C, na.rm = TRUE),
+    name = "MAT.C"
+  ) +
+  labs(title = "Weather stations in Denmark",
+       x = "Longitude", y = "Latitude") +
+  theme_minimal()
+
+```
+
+
+**Guiding question:** Denmark is small and low-relief, so elevation isn't doing much work here. Looking at the map, what spatial pattern **is** visible in MAT, and what large-scale climatic process would you guess is driving it?
+
+## Task 6 — Reprojecting to a planar coordinate system
+
+::: {.callout-important title="📝 Task 6"}
+Reproject both `DMI.DK.Shp` and `DK.bnd` to EPSG:3035 (ETRS89 Lambert Azimuthal Equal-Area, the standard planar CRS for Europe). Re-map the stations to confirm the reprojection worked.
+:::
+
+
+```{r}
+#| label: t6-sol
+# Reproject both DMI.DK.Shp and DK.bnd to EPSG:3035 (ETRS89 Lambert Azimuthal Equal-Area, the standard planar CRS for Europe). Re-map the stations to confirm the reprojection worked. Name the new files DMI.DK.Shp_proj and DK.bnd_proj
+DMI.DK.Shp_proj <- st_transform(DMI_dk, crs = 3035)
+DK.bnd_proj <- st_transform(DK.bnd, crs = 3035)
+
+ggplot() +
+  geom_sf(data = DK.bnd_proj, color = "black") +
+  geom_sf(data = DMI.DK.Shp_proj,
+          aes(color = MAT.C),
+          size = 2, alpha = 0.8) +
+  scale_color_gradient2(
+    low = "darkgreen", high = "violet",
+    midpoint = mean(MAT.OrderVct$MAT.C, na.rm = TRUE),
+    name = "MAT.C"
+  ) +
+  labs(title = "Weather stations in Denmark",
+       x = "Longitude", y = "Latitude") +
+  theme_minimal()
+# Plot the projected stations on top of the projected Denmark boundary, coloured by MAT.C
+
+```
+
+**Guiding question:** Every interpolation method in this practical — IDW, thin-plate splines, kriging — relies on measuring the *distance* between stations. Why would doing that in unprojected degrees (where one degree of longitude is a different ground distance at different latitudes) quietly bias every one of those distances?
+
+# Part C — A Baseline to Beat
+
+## Task 7 — The Null-model benchmark
+
+::: {.callout-important title="📝 Task 7"}
+Write an RMSE function. Then build the simplest possible "interpolation" — predict the overall mean MAT for every station — and compute its RMSE. This is the Null model: the number every other method in this practical needs to beat.
+:::
+
+
+```{r}
+#| label: t7-sol
+# This is a function to compute RMSE between observed and predicted values, ignoring NAs. It will be used repeatedly in the practical.
+RMSE.Fnc <- function(observed, predicted) {
+  sqrt(mean((predicted - observed)^2, na.rm = TRUE))
+}
+
+# Build the null model: predict the overall mean MAT for every station and ad this value to the DMI.DK.Shp_proj object as a new column named Null.MAT
+DMI.DK.Shp_proj$MAT.mean.NULL <- mean(DMI.DK.Shp_proj$MAT.C, na.rm = TRUE)
+
+
+# Use the RMSE function to compute the RMSE of the Null model, and store it in a new object named null.RMSE.MAT 
+null.RMSE.MAT <- RMSE.Fnc(observed = DMI.DK.Shp_proj$MAT.C,
+                          predicted = DMI.DK.Shp_proj$MAT.mean.NULL)
+
+null.RMSE.MAT
+
+```
+
+**Guiding question:** This is exactly the same logic as comparing a fitted model to an intercept-only model via AIC, back in the GLM and GLMM practicals. What's playing the role of "the intercept-only model" here, and what's playing the role of "AIC"?
+
+# Part D — Non-Geostatistical Interpolation
+
+## Task 8 — Building a prediction grid and interpolating with IDW
+
+::: {.callout-important title="📝 Task 8"}
+Build a 1km-resolution raster grid covering Denmark, masked to land. Interpolate MAT onto that grid using Inverse Distance Weighting (`gstat::idw()`), using the 10 nearest stations with equal weighting (`idp = 0`). Plot the result.
+:::
+
+
+```{r}
+#| label: t8-sol
+## 1km raster template, masked to land
+# create a 1km-resolution raster grid covering Denmark, masked to land. Use the DK.bnd_proj object as the template for the grid. This new grid should be named DK.grid
+DK.grid <- rast(DK.bnd_proj, res = 1000)
+
+# add the Values to the grid (1 to all)
+values(DK.grid) <- 1
+
+# mask it to land using the DK.bnd_proj object
+DK.grid.mask <- crop(DK.grid, DK.bnd_proj, mask = TRUE)
+
+class(DK.grid.mask) # This is a SPatraster in terra
+
+### First turn the raster grid into a SpatialGridDataFrame, which gstat::idw() can handle. Name this new object DK.grid_sgdf
+DK.grid.mask.rast <- raster::raster(DK.grid.mask)
+DK.grid.mask.tb <- as(DK.grid.mask.rast, "SpatialGridDataFrame")
+class(DK.grid.mask.tb) # This is a SPatialGridDataFrame in sp.
+
+
+### Mask all the NA values from the DMI.DK.Shp_proj object, so that only stations with a valid MAT.C value are used in the interpolation. Name this new object DMI.DK.Shp_proj_noNA
+DMI.DK.Shp_proj_noNA <- DMI.DK.Shp_proj %>% filter (!is.na(MAT.C))
+
+# Make masked grid a spatial grid
+DK.grid.mask.SP <- as(DMI.DK.Shp_proj_noNA, "Spatial")
+
+# Now use gstat::idw() to interpoleate MAT onto that grid using the 10 nearest stations with equal weighting (idp = 0). Store the result in a new object named idw.gstat 
+## gstat::idw() still expects the legacy sp grid class
+# Now run the idw() function to interpolate MAT onto the grid, using the 10 nearest stations with equal weighting (idp = 0). Store the result in a new object named idw.gstat
+
+idw.gstat <- gstat::idw(
+  formula   = MAT.C ~ 1,          # response ~ 1 means "interpolate from the values only"
+  locations = DK.grid.mask.SP,    # observed stations (sf points)
+  newdata   = DK.grid.mask.tb,    # where to predict (sf points or a grid)
+  nmax      = 10,                 # using the 10 nearest stations
+  idp       = 0                   # equal weighting 
+)
+
+# Transform the idw.gstat object back to a SpatRaster, named IDW.MAT.1km
+IDW.MAT.1km <- rast(idw.gstat)
+
+# Checking class and crs, to make sure I converted correctly back
+class(IDW.MAT.1km) #It is now a terra/Spatraster again.
+crs(IDW.MAT.1km) # EPSG:3035 (ETRS89-extended / LAEA Europe), unit(m).
+
+
+# Now plot the IDW-interpolated MAT surface with ggplot2, using geom_spatraster() and a viridis colour scale. Overlay the Denmark boundary on top of the raster.
+ggplot() +
+  geom_sf(data = DK.bnd_proj, color = "black")+
+  geom_spatraster(data = IDW.MAT.1km, aes(fill = var1.pred)) +
+  scale_fill_viridis_c(name = "MAT(°C)",
+                       na.value = "transparent") +
+  labs(title = "IDW-interpolated mean annual temperature",
+       x = "Longitude", y = "Latitude") + 
+  theme_minimal()
+
+```
+
+**Guiding question:** `idw()` needed a legacy `SpatialGridDataFrame`, not the modern `SpatRaster` you built it from — hence the `as(raster::raster(...), "SpatialGridDataFrame")` round-trip. `gstat`, `fields`, and `automap` all predate `sf`/`terra`. What does that tell you about why so much spatial R code (including some you'll write today) ends up juggling two generations of spatial classes at once?
+
+"`sp` and `raster` are old versions of `sf` and `terra`. Some functions are not yet available in the new packages, because it is very complex and expensive to make the new spatial functions. Therefore we sometimes have to convert our objects/data into the old version to be able to use those functions, just like we had to with `idw()`. So in general we should use the modern class for data handling and plotting, and drop down to the legacy class only for the function that demands it."
+"*Take home message*: keep your data in sf/terra as the default, convert as late as possible before a legacy function, and convert back immediately after. Always check class() and the CRS after each conversion, since that is where most of these errors come from."
+
+
+## Task 9 — Cross-validating the IDW interpolation
+
+::: {.callout-important title="📝 Task 9"}
+First, extract the IDW predictions back at the station locations and compute an RMSE. Then do it properly: use `dismo::kfold()` to build 5 cross-validation folds, refit IDW on each training fold, and compute the RMSE on the held-out test fold. Compare the two numbers, and express the cross-validated result as a percentage improvement over the Null model.
+:::
+
+
+```{r}
+#| label: t9-sol
+## Naive (in-sample) check
+
+# Estimate the RMSE of the IDW surface at the station locations, ignoring NAs. This is a naive check, because every station is also contributing to the surface it's being checked against.
+
+# Extract the IDW predictions back at the station locations
+stations_vect <- vect(st_transform(DMI.DK.Shp_proj_noNA, crs(IDW.MAT.1km))) # I put stations into the raster's CRS, so they line up.
+IDW.at.stations <- terra::extract(IDW.MAT.1km, stations_vect)$var1.pred
+
+# Run the RMSE function to compute the RMSE of the IDW predictions at the station locations, ignoring NAs. Store the result in a new object named  IDW_MAT.RMSE_naive
+IDW_MAT.RMSE_naive <- RMSE.Fnc(observed = DMI.DK.Shp_proj_noNA$MAT.C,
+                               predicted = IDW.at.stations)
+
+# Print the naive RMSE 
+IDW_MAT.RMSE_naive # Output: 0.1211314
+
+# improvement = (Null RMSE − IDW RMSE) ÷ Null RMSE × 100
+(null.RMSE.MAT - IDW_MAT.RMSE_naive) / null.RMSE.MAT * 100 # = 54.81505
+
+
+
+## Proper 5-fold cross-validation
+set.seed(5132015)
+
+# Use the dismo::kfold() function to build 5 cross-validation folds, refit IDW on each training fold, and compute the RMSE on the held-out test fold.
+folds <- dismo::kfold(DMI.DK.Shp_proj_noNA, k = 5) # k=5, because it should be 5 folds.
+
+# Create a vector named RMSE.IDW.MAT to store the RMSE for each fold
+RMSE.IDW.MAT <- numeric(5)
+RMSE.IDW.MAT # I have 5 x 0.
+
+# Cycle across the folds, refitting IDW on each training fold and computing the RMSE on the held-out test fold
+for (k in 1:5) {
+  train <- DMI.DK.Shp_proj_noNA[folds != k, ]
+  test  <- DMI.DK.Shp_proj_noNA[folds == k, ]
+  pred <- gstat::idw(
+    formula   = MAT.C ~ 1,
+    locations = as(train, "Spatial"),
+    newdata   = as (test, "Spatial"),
+    nmax      = 10,
+    idp       = 0
+  )
+  RMSE.IDW.MAT[k] <- RMSE.Fnc(observed  = test$MAT.C,
+                              predicted = pred$var1.pred)
+}
+
+# Print the RMSE.IDW.MAT
+RMSE.IDW.MAT # Now I have 5 values instead of 5 x 0's,
+
+
+# Estimate the mean RMSE across folds and assess how much of an increase there is when compared to the Naive extimation - name this new object RMSE.IDW.MAT.Imp
+
+# Mean across folds
+RMSE.IDW.MAT.mean <- mean(RMSE.IDW.MAT)
+RMSE.IDW.MAT.mean # 0.131449
+
+# Change compared to the native estimate (improvement = (Null RMSE − IDW RMSE) ÷ Null RMSE × 100). If it is positive the cross validated is worse.
+(RMSE.IDW.MAT.mean - IDW_MAT.RMSE_naive) / IDW_MAT.RMSE_naive * 100 # = 8.517647
+
+# Comparing with the NULL model, and with that assessing how much of an increase there is when compared to the Naive extimation
+RMSE.IDW.MAT.Imp <- (null.RMSE.MAT - RMSE.IDW.MAT.mean) / null.RMSE.MAT * 100
+RMSE.IDW.MAT.Imp # = 50.96635
+
+```
+
+
+**Guiding question:** Why is in-sample RMSE *always* going to look better than cross-validated RMSE for a method like IDW, where the prediction at a point is directly built from nearby observed values — including, in the naive check, the point itself?
+
+"Because in the naive check, each station helps build the prediction it is judged against. Its own measured value is one of the inputs, so the prediction gets pulled toward the answer. With your equal-weight, 10-station IDW, a station’s own value makes up about 1/10 of its own prediction. (With a higher idp, it would count far more, and a pure IDW would reproduce the value exactly.)
+
+In cross-validation, the held-out station is hidden, so the method has to guess from its neighbours alone. That is how it would be used at any real unmeasured location.
+
+So the naive RMSE measures how well the method fits data it has seen, while the cross-validated RMSE measures how well it predicts data it hasn’t. Seen data is always easier, so the naive error is biased low, and the cross-validated one is the honest score."
+
+
+
+## Task 10 — Fitting and mapping a thin-plate spline
+
+::: {.callout-important title="📝 Task 10"}
+Fit a thin-plate spline (`fields::Tps()`) to MAT using the station coordinates. Generate a prediction surface over the Denmark grid, mask it to land, and plot it.
+:::
+
+
+```{r}
+#| label: t10-sol
+
+# Estimate a thin-plate spline (TPS) surface for MAT using the station coordinates and the MAT.C values. Store the result in a new object named TPS.MAT use th Tps() function from the fields package
+# Making an object with only Station coordinates ( in meters, same CRS as the grid) of the MAT.C values
+stn_xy <- st_coordinates(DMI.DK.Shp_proj_noNA)
+stn_xy
+
+# Fit the TPS (smoothing chosen autonatically by GCV)
+TPS.MAT <- fields::Tps(x = stn_xy,
+                       Y = DMI.DK.Shp_proj_noNA$MAT.C)
+TPS.MAT
+
+
+
+# Predict the TPS surface over the Denmark grid (using the interpolate function), mask it to land, and plot it. Store the result in a new object named TPS.MAT.Pred
+TPS.MAT.Pred <- terra::interpolate(
+  DK.grid.mask, 
+  TPS.MAT,
+  fun = function(model, xy) predict(model, as.matrix(xy[, c("x", "y")]))
+)
+
+TPS.MAT.Pred <- mask(TPS.MAT.Pred, DK.grid.mask)
+
+names(TPS.MAT.Pred) <- "MAT.TPS"
+
+plot(TPS.MAT.Pred)
+
+# Plot the TPS-interpolated MAT surface with the hcl.colors() diverging colour scale, and a title. Overlay the Denmark boundary on top of the raster.
+ggplot() +
+  geom_spatraster(data = TPS.MAT.Pred, aes(fill = MAT.TPS)) +
+  scale_fill_viridis_c(name = "MAT (°C)",
+                       na.value = "transparent") +
+  geom_sf(data = DK.bnd_proj, fill = NA, colour = "black") +
+  labs(title = "Thin-plate spline interpolated mean annual temperature") +
+  theme_minimal()
+
+```
+
+
+**Guiding question:** IDW with `idp = 0` is a strictly local average — the surface can only ever take values between its minimum and maximum observed stations. A thin-plate spline has no such constraint. Where might TPS predict a MAT value that's warmer or cooler than *any* station actually recorded, and would that be a modelling strength or a liability here?
+
+## Task 11 — Cross-validating the TPS interpolation
+
+::: {.callout-important title="📝 Task 11"}
+Repeat the 5-fold cross-validation from Task 9, this time refitting `Tps()` on each training fold. Report the mean RMSE and the improvement over the Null model.
+:::
+
+
+```{r}
+#| label: t11-sol
+set.seed(5132015)
+
+# Use the dismo::kfold() function to build 5 cross-validation folds, refit Tps() on each training fold, and compute the RMSE on the held-out test fold. Store the result in a new object named RMSE.TPS.MAT
+# *I use the folds object from task 9.* 
+
+# Create a vector named RMSE.TPS.MAT to store the RMSE for each fold
+RMSE.TPS.MAT <- numeric(5)
+RMSE.TPS.MAT # Checking object: 5x 0
+
+# Repeat the cross-validation loop, refitting Tps() on each training fold and computing the RMSE on the held-out test fold
+for (k in 1:5) {
+  train <- DMI.DK.Shp_proj_noNA[folds != k, ]
+  test  <- DMI.DK.Shp_proj_noNA[folds == k, ]
+  tps_k <- fields::Tps(
+    x = st_coordinates(train), 
+    Y = train$MAT.C)
+  pred  <- predict(tps_k, st_coordinates(test)) 
+  RMSE.TPS.MAT[k] <- RMSE.Fnc(observed  = test$MAT.C,
+                              predicted = as.numeric(pred))
+}
+
+RMSE.TPS.MAT       # Checking object after cross validation: 5x value
+
+# What is the mean RMSE across folds, and how much of an improvement is that over the Null model? Store the mean RMSE in a new object named RMSE.TPS.MAT.Imp
+
+RMSE.TPS.MAT.mean <- mean(RMSE.TPS.MAT) # mean cross-validated RMSE = 0.09204917
+RMSE.TPS.MAT.mean
+
+# Comparing with the NULL model and calculating the improvement
+RMSE.TPS.MAT.Imp <- (null.RMSE.MAT - RMSE.TPS.MAT.mean) / null.RMSE.MAT * 100
+RMSE.TPS.MAT.Imp # = 65.66344
+```
+
+
+**Guiding question:** TPS beat IDW here. Both are non-geostatistical — neither one explicitly models *how fast* spatial correlation decays with distance. What would a method gain by modelling that decay explicitly, instead of just assuming "smoother is better" (TPS) or "only nearby points matter" (IDW)?
+
+# Part E — Geostatistical Interpolation: Kriging
+
+## Task 12 — Checking for duplicate locations and building an empirical variogram
+
+::: {.callout-important title="📝 Task 12"}
+Kriging can't handle two stations sitting at identical coordinates. Check for duplicates with `sp::zerodist()` and remove them. Then build an empirical (experimental) variogram for MAT with `gstat::variogram()`, using a 200km cutoff, and plot it.
+:::
+
+
+```{r}
+#| label: t12-sol
+# Turn the DMI.DK.Shp_proj object into a legacy SpatialPointsDataFrame, which gstat::variogram() can handle. Name this new object DMI.DK.Shp_proj_SP
+DMI.DK.Shp_proj_SP <- as(DMI.DK.Shp_proj_noNA, "Spatial")
+
+# Assess whether any stations sit at identical coordinates with sp::zerodist(). Store the result in a new object named zd
+zd <- sp::zerodist(DMI.DK.Shp_proj_SP)
+zd       # for every row in the output or this object, there is one duplicate pair.
+nrow(zd) # 17 rows with duplicates
+
+# remove the duplicate stations from the DMI.DK.Shp_proj_SP object, and store the result in a new object named DMI.DK.Shp_proj2
+DMI.DK.Shp_proj2 <-  sp::remove.duplicates((DMI.DK.Shp_proj_SP))
+nrow(DMI.DK.Shp_proj_SP) # it has 184 rows
+nrow(DMI.DK.Shp_proj2) # it has now 167 rows, so 17 rows got removed
+
+# Create a gstat object for MAT with gstat::gstat(), using the formula MAT.C ~ 1 and the DMI.DK.Shp_proj_SP object. Store the result in a new object named MAT.gstat
+MAT.gstat <- gstat::gstat(id = "MAT.C",
+                          formula = MAT.C ~ 1,
+                          data = DMI.DK.Shp_proj2) #I used the de-duplicated object
+
+
+# Build an empirical variogram for MAT with gstat::variogram(), using a 200km cutoff, and plot it. Store the result in a new object named MAT.Variog
+MAT.Variog <- gstat::variogram(MAT.gstat, cutoff = 200000)
+
+# Plot the empirical variogram with the plot() function, and add a title
+plot(MAT.Variog, main = "Empirical variogram of MAT (cutoff = 200 km)")
+
+```
+
+
+**Guiding question:** If you'd skipped the duplicate check and run kriging anyway, what specifically would go wrong — not just "an error", but what part of the variogram or the kriging system breaks when two points sit at distance zero from each other?
+
+## Task 13 — Fitting a variogram model automatically
+
+::: {.callout-important title="📝 Task 13"}
+Fit a theoretical variogram model to the empirical one using `automap::autofitVariogram()`, trying spherical, exponential, Gaussian, nugget, and linear candidate shapes. Inspect the chosen model, then overlay it on the empirical variogram.
+:::
+
+
+```{r}
+#| label: t13-sol
+# Use the automap::autofitVariogram() function to fit a theoretical variogram model to the empirical one, trying spherical, exponential, Gaussian, nugget, and linear candidate shapes. Store the result in a new object named MAT.Exp.Variog
+MAT.Exp.Variog <- automap::autofitVariogram(
+  formula    = MAT.C ~ 1,
+  input_data = DMI.DK.Shp_proj2,
+  model      = c("Sph", "Exp", "Gau", "Nug", "Lin"),
+  cutoff     = 200000
+)
+
+# Which varaiogram model was chosen by autofitVariogram()? Print the result
+MAT.Exp.Variog$var_model
+
+# Plot the selected variogram model on top of the empirical variogram, with a title
+plot(MAT.Exp.Variog$exp_var,
+     MAT.Exp.Variog$var_model,
+     main = "Fitted variogram model for MAT")
+```
+
+**Guiding question:** The Spherical model's range is about 155km. Denmark's longest dimension, east to west, is roughly 350–400km. What does the range being well under half the country's extent tell you about how much any single far-flung station can "see" of conditions at the opposite coast?
+
+## Task 14 — Kriging MAT across Denmark
+
+::: {.callout-important title="📝 Task 14"}
+Using the fitted variogram model from Task 13, run Ordinary Kriging over the Denmark grid with `predict()` on a `gstat` object. Plot the predicted surface.
+:::
+
+```{r}
+#| label: t14-sol
+
+# Create a gstat object for MAT with gstat::gstat(), using the formula MAT.C ~ 1, the DMI.DK.Shp_proj2 object, and the fitted variogram model from Task 13. Store the result in a new object named gstat.MAT
+gstat.MAT <- gstat::gstat(
+  formula = MAT.C ~ 1,
+  data    = DMI.DK.Shp_proj2,
+  model   = MAT.Exp.Variog$var_model
+)
+
+# Predict the MAT surface over the Denmark grid with predict() on the gstat object, and store the result in a new object named Pred.gstat.MAT. This is ordinary kriging.
+Pred.gstat.MAT <- predict(gstat.MAT, newdata = DK.grid.mask.tb)
+
+# turn the Pred.gstat.MAT object into a SpatRaster, named Krig.MAT
+Krig.MAT <- rast(Pred.gstat.MAT)
+class(Krig.MAT) 
+names(Krig.MAT)
+
+
+# Plot the kigged map with ggplot2, using geom_spatraster() and a viridis colour scale. Overlay the Denmark boundary on top of the raster.
+ggplot() +
+  geom_spatraster(data = Krig.MAT, aes(fill = var1.pred)) +
+  scale_fill_viridis_c(name = "MAT (°C)", na.value = "transparent") +
+  geom_sf(data = DK.bnd_proj, fill = NA, colour = "black") +
+  labs(title = "Ordinary kriging of mean annual temperature") +
+  theme_minimal()
+
+```
+
+**Guiding question:** `var1.var` — the kriging variance — is lowest right next to a station and grows with distance from the nearest ones. What would the *map* of `var1.var` look like, and where on it would you want to install a new weather station if DMI gave you the budget for exactly one more?
+
+## Task 15 — Cross-validating the kriging interpolation
+
+::: {.callout-important title="📝 Task 15"}
+Use `gstat::krige.cv()` to run 5-fold cross-validation on the kriging model. Compute the mean RMSE and the improvement over the Null model.
+:::
+
+```{r}
+#| label: t15-sol
+
+# gstat has a cross -validation function, krige.cv(), that will do the same thing as the loops you wrote for IDW and TPS. Use it to run 5-fold cross-validation on the kriging model, and store the result in a new object named Cros.Val.MAT
+
+#reusing the folds from Task 9
+#the folds must match the stations in DMI.DK.Shp_proj2
+length(folds) == nrow(DMI.DK.Shp_proj2) # FALSE, so I have to do new folds
+
+# Making new folds
+set.seed(5132015)
+folds2 <- dismo::kfold(DMI.DK.Shp_proj2, k = 5)
+
+# crossvalidating
+Cros.Val.MAT <- gstat::krige.cv(
+  formula   = MAT.C ~ 1,
+  locations = DMI.DK.Shp_proj2,
+  model     = MAT.Exp.Variog$var_model,
+  nfold     = folds2
+)
+
+# Compute the RMSE for each fold
+RMSE.Krig.MAT <- tapply(seq_len(nrow(Cros.Val.MAT)),
+                        Cros.Val.MAT$fold,
+                        function(i) RMSE.Fnc(
+                          observed = Cros.Val.MAT$observed[i],
+                          predicted = Cros.Val.MAT$var1.pred[i]))
+
+RMSE.Krig.MAT
+
+
+# Assess the mean RMSE across folds and the improvement over the Null model. Store the mean RMSE in a new object named RMSE.Kig.MAT.mean
+RMSE.Krig.MAT.mean <- mean(RMSE.Krig.MAT)
+RMSE.Krig.MAT.mean # = 0.09624524
+
+RMSE.Kig.MAT.Imp <- (null.RMSE.MAT - RMSE.Krig.MAT.mean) / null.RMSE.MAT * 100
+RMSE.Kig.MAT.Imp # = 64.0982
+
+```
+
+**Guiding question:** Kriging beat TPS by explicitly modelling the variogram instead of just assuming smoothness. What would you expect to happen to that advantage in a region where spatial autocorrelation is weaker or patchier than Denmark's — would kriging's edge over TPS grow, shrink, or could it reverse?
+
+# Part F — Comparing and Combining Methods
+
+## Task 16 — Comparing methods by their improvement over the Null model
+
+::: {.callout-important title="📝 Task 16"}
+Build a small summary table collecting the cross-validated improvement-over-Null for IDW, TPS, and Ordinary Kriging (OK). Which method wins?
+:::
+
+```{r}
+#| label: t16-sol
+# Build a data frame collecting the cross-validated improvement-over-Null for IDW, TPS, and Ordinary Kriging (OK). Store the result in a new object named RMSE.sum
+RMSE.sum <- data.frame(
+  Method          = c("Null", "IDW", "TPS", "Ordinary Kriging"),
+  CV_RMSE         = c(null.RMSE.MAT,
+                      RMSE.IDW.MAT.mean,
+                      RMSE.TPS.MAT.mean,
+                      RMSE.Krig.MAT.mean),
+  Improvement_pct = c(0,
+                      RMSE.IDW.MAT.Imp,
+                      RMSE.TPS.MAT.Imp,
+                      RMSE.Kig.MAT.Imp)
+)
+RMSE.sum
+
+# ranking from best to worst
+RMSE.sum <- RMSE.sum[order(-RMSE.sum$Improvement_pct), ]
+RMSE.sum # TPS has the highest improvement and is therefore the best model fit.
+```
+
+
+**Guiding question:** This is the same "which model wins" question you've asked with AIC and `drop1()` in earlier practicals — except here there's no `anova()` to formally test whether kriging's improvement over TPS is "significant." What would make you trust a 5.4-percentage-point gap (58.7% → 64.1%) as real, rather than noise from how the five cross-validation folds happened to split the data?
+
+## Task 17 — Building a weighted ensemble
+
+::: {.callout-important title="📝 Task 17"}
+Combine all three predictions into a single ensemble surface, weighting each method's contribution by its cross-validated RMSE. Build the weights, stack the three rasters, compute the weighted sum, and plot all four surfaces (IDW, TPS, Kriging, Ensemble) side by side.
+:::
+
+```{r}
+#| label: t17-sol
+
+# Create a weigths table, RMSE.w, with the cross-validated RMSE for each method. Store the result in a new object named RMSE.w
+RMSE.w <- data.frame(
+  Method = c("IDW", "TPS", "Krig"),
+  RMSE   = c(RMSE.IDW.MAT.mean, RMSE.TPS.MAT.mean, RMSE.Krig.MAT.mean)
+)
+
+# Now compute the weights for each method by dividing its RMSE by the sum of all three RMSEs. Store the result in a new object named RMSE.w
+RMSE.w$Weight <- (1 / RMSE.w$RMSE) / sum(1 / RMSE.w$RMSE)
+RMSE.w
+sum(RMSE.w$Weight) 
+
+# Create a Raster Stack with the three rasters, and name the layers "IDW", "TPS", and "Krig". Store the result in a new object named MAT.Stack
+MAT.Stack <- c(IDW.MAT.1km[["var1.pred"]],
+               TPS.MAT.Pred[["MAT.TPS"]],
+               Krig.MAT[["var1.pred"]])
+names(MAT.Stack) <- c("IDW", "TPS", "Krig")
+
+# Now Estimate the weighted ensemble by multiplying each raster layer by its method's weight and summing them cell by cell. Store the result in a new object named MAT.Ensembl
+MAT.Ensembl <- MAT.Stack[["IDW"]]  * RMSE.w$Weight[RMSE.w$Method == "IDW"] +
+               MAT.Stack[["TPS"]]  * RMSE.w$Weight[RMSE.w$Method == "TPS"] +
+               MAT.Stack[["Krig"]] * RMSE.w$Weight[RMSE.w$Method == "Krig"]
+
+# Add the estimated ensemble raster to the stack, and name the new layer "Ensemble". Store the result in a new object named MAT.Stack
+MAT.Stack <- c(MAT.Stack, MAT.Ensembl)
+names(MAT.Stack)[4] <- "Ensemble"
+names(MAT.Stack)
+
+# now oplot the MAT.Stack with the hcl.colors() diverging colour scale, and a title
+plot(MAT.Stack,
+     col  = hcl.colors(100, "Blue-Red 3"),
+     main = paste(names(MAT.Stack), "- MAT (°C)"),
+     nr   = 2)
+```
+
+
+**Guiding question:** `w` is defined as each method's RMSE *divided by* the sum of all three RMSEs — so a **larger** RMSE produces a **larger** weight. Check which method gets the highest weight in `RMSE.w`, and compare that to which method actually had the best (lowest) cross-validated RMSE in Task 16. Is the ensemble leaning most heavily on its best-performing input, or its worst? If it's the latter, what single change to the weight formula (hint: think about what `1 / RMSE` would do instead) would fix it?
+
+# Looking back
+
+-   **A Null model is a benchmark, not a method.** Every RMSE in this practical was reported as "improvement over Null" rather than as a raw number, for the same reason you'd never report a model's AIC without something to compare it to (Task 7).
+-   **In-sample accuracy flatters interpolation methods more than it flatters regression.** IDW's naive RMSE (Task 9) looked better than its cross-validated one for a structural reason — nearby training points are doing double duty as part of the answer key.
+-   **More structure usually means a tighter fit, if the structure is real.** IDW (geometry only) lost to TPS (geometry + global smoothness), which lost to Kriging (geometry + an explicit, fitted model of spatial decay) — Tasks 9, 11, and 15 traced that ladder directly.
+-   **Kriging's variogram is a model, with model-fitting judgment calls baked in.** `autofitVariogram()` automated the search across candidate shapes (Task 13), but it's still choosing among assumptions about how correlation decays — not reading a fact off the data.
+-   **A formula that looks reasonable can still do the opposite of what it's supposed to.** The ensemble's weights (Task 17) were built from real, correctly-computed RMSE values — and still ended up favouring the worst method, because of where the division sign landed. Good numbers don't protect you from a backwards formula; you still have to check what the output implies.
+

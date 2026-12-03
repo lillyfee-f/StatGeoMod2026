@@ -1,0 +1,644 @@
+---
+title: "Working with Spatial Objects in R"
+subtitle: "A Hands-On Guide to sf and terra · Statistical & Geospatial Modelling · Self-Study Practical"
+author: "Lillyfee Mareike Funk"
+date: today
+lang: en-GB
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    code-fold: false
+    code-tools: true
+    code-copy: true
+    embed-resources: true
+    smooth-scroll: true
+execute:
+  warning: false
+  message: false
+---
+
+# How this practical works
+
+*Case study*: where would you expect to find Bigfoot? This practical uses a (genuinely public) dataset of Bigfoot sightings across North America as a running example for the core `sf`/`terra` toolkit: loading spatial data, building and reprojecting vector objects, handling raster climate data, and combining the two to ask what environmental conditions a set of point locations sits in.
+
+**Self-study**, built around **17 tasks**, same rhythm as the last few practicals:
+
+1.  **A short framing** explains the idea before any code.
+2.  **A task** tells you what to load, build, transform, or plot — try it yourself first.
+3.  **A collapsed "Live-coding solution"** shows one way to do it, with the functions and arguments explained. Don't open it until you've had a go.
+4.  **A guiding question** asks you to reason about what the code is actually doing, before moving on.
+
+::: {.callout-tip title="Setting up"}
+```{r}
+#| label: student-setup
+#install.packages(c("sf", "terra", "rnaturalearth", "rnaturalearthdata",
+  #                 "tidyverse", "tidyterra"))
+
+library(sf)              # vector spatial data (simple features)
+library(terra)            # raster spatial data
+library(rnaturalearth)    # Natural Earth map data
+library(rnaturalearthdata)
+library(tidyverse)        # data manipulation and visualisation
+library(tidyterra)
+```
+
+**Every code chunk in this document is set to `eval: false`.** Unlike the other practicals in this course, this one depends on live downloads — Bigfoot sighting coordinates from an ArcGIS Open Data endpoint, and WorldClim bioclimatic rasters — that only resolve once you're running this on your own machine, with your own internet access and a local `.tif` file. Run each chunk yourself as you go; nothing here needs anything beyond what's shown.
+:::
+
+# Part A — Points on a Map
+
+## Task 1 — Loading the spatial toolkit
+
+::: {.callout-important title="📝 Task 1"}
+Load the packages this practical needs: `sf` for vector data, `terra` for raster data, `rnaturalearth`/`rnaturalearthdata` for basemap country outlines, and `tidyverse` for everything else.
+
+```{r}
+#| label: t1-sol
+#library(sf)     # For vector data
+#library(terra)  # For raster data
+#library(rnaturalearth)
+#library(rnaturalearthdata)
+#library(tidyverse)
+```
+
+:::
+
+**Guiding question:** `sf` and `terra` split the spatial world in two — one package per data type. What kind of spatial data do you think each one is built around, just from their names?
+
+## Task 2 — Loading point data from an online source
+
+::: {.callout-important title="📝 Task 2"}
+Load the Bigfoot sightings dataset directly from its URL with `read.csv()`, and look at the first few rows.
+
+```{r}
+#| label: t2-url
+#| eval: false
+
+Bigfoot.URL <- "https://opendata.arcgis.com/datasets/9947fc49e6c44120b4a1b3133c073dbc_0.csv"
+Bigfoot.dta <- read.csv(Bigfoot.URL)
+head(Bigfoot.dta)
+```
+
+`read.csv()` reads CSV files — directly from a URL just as happily as from a local path — and `head()` displays the first 6 rows.
+:::
+
+**Guiding question:** At this point, is `Bigfoot.dta` a spatial object, or just a data frame that happens to have two columns called `Lon` and `Lat`? What would you check to be sure?
+
+## Task 3 — A first (non-spatial) plot
+
+::: {.callout-important title="📝 Task 3"}
+Before reaching for any spatial machinery, plot the raw sighting locations as a simple scatter plot: longitude on x, latitude on y, filled red points.
+:::
+
+```{r}
+#| label: t3-sol
+# plotting th esighting as a scatterplot 
+summary(Bigfoot.dta)
+plot(Bigfoot.dta$X, Bigfoot.dta$Y,
+     xlab = "longitude", ylab = "latitude",
+     main = "Bigfoot sightings",
+     pch = 19, col = rgb(0, 0, 1, 0.4))
+```
+
+**Guiding question:** This plot will already look roughly like a map of North America, just from two numeric columns. What does that tell you — and *not* tell you — about whether you actually need `sf` at all?
+
+# Part B — Polygons and Subsetting
+
+## Task 4 — Loading a world map
+
+::: {.callout-important title="📝 Task 4"}
+Get a medium-scale world map of country polygons from Natural Earth. 
+for this laod the `rnaturalearth` package and use the `ne_countries()` function.
+set the `type` argument to `"countries"` and the `scale` argument to `"small"`.
+
+```{r}
+# Get world map from Natural Earth at medium scale
+wrld_simpl <- rnaturalearth::ne_countries(type = "countries", 
+                                           scale = "medium")
+
+```
+
+Check its `class()`, plot it, and look at `summary()`.
+
+
+
+:::
+
+```{r}
+#| label: t4-sol
+# Checking the class
+class(wrld_simpl) # it is a simple feature (sf) and data.frame
+summary(wrld_simpl)
+
+```
+
+**Guiding question:** `class(wrld_simpl)` will report more than one class name. Why might a spatial object need to be more than one thing at once?
+
+## Task 5 — Subsetting to North America
+
+::: {.callout-important title="📝 Task 5"}
+Filter `wrld_simpl` down to just Canada, the United States, and Mexico.
+
+For this, you can use `dplyr::filter()` and the `name_en` column, which holds the English country names. OR use the base R `subset()` function.
+
+Confirm the filter worked, then plot only the geometry (no fill, just outlines).
+:::
+
+```{r}
+#| label: t5-sol
+# subset Canada, Mexico and United states
+North_America <- subset(wrld_simpl, name_en %in% c("Canada", "United States of America", "Mexico"))
+
+# Plotting north America
+plot(st_geometry(North_America), 
+     border = "darkgreen", 
+     main = "North America")
+
+```
+
+
+**Guiding question:** You just ran a `dplyr` verb on a spatial object without loading any special "spatial filtering" function. What does that suggest about how `sf` objects are designed to fit into the tidyverse?
+
+## Task 6 — Points and polygons together
+
+::: {.callout-important title="📝 Task 6"}
+Plot the Bigfoot sightings first.
+
+Then add the North America outline on top of the same plot, with no fill.
+
+If you are adventurous, try to plot this using ggplot2 instead of base R. Here, polygons can be plotted with `geom_sf()` and the points with `geom_point()`. You will need to convert the Bigfoot data frame to an sf object first.
+:::
+
+```{r}
+#| label: t6-sol
+
+# Plotting bigfoot sighting
+plot(Bigfoot.dta$Lon, Bigfoot.dta$Lat, pch = ".", col = "steelblue")
+
+# Adding the North America map on top of it.
+st_crs(North_America) # checking the crs
+st_crs(Bigfoot.dta) # checking crs, it has no crs.
+range(Bigfoot.dta$Lon) # checking the range 
+class(Bigfoot.dta)
+
+bigfoot.sf <- st_as_sf(Bigfoot.dta, coords = c("Lon", "Lat"), crs = 4326) # confirming bigfoot.dta into an sf
+bigfoot.ll <- st_transform(bigfoot.sf, st_crs(North_America)) # Making sure North_America and Bigfoot.sf have the same crs.
+
+ggplot() +
+  geom_sf(data = North_America, color = "black") +
+  geom_sf(data = bigfoot.sf,
+             color = "steelblue", size = 2, alpha = 0.5) +
+  coord_sf(xlim = c(-170, -50), ylim = c(15, 75)) + 
+  labs(title = "Bigfoot sightings in North America", x = "longitude", y = "latitude") +
+  theme_minimal()
+
+st_crs(bigfoot.ll) == st_crs(North_America)
+
+```
+
+**Guiding question:** This worked even though `Bigfoot.dta` is a plain data frame and `NoAmPoly` is an `sf` object — two genuinely different kinds of object sharing one plot. What has to be true about their coordinates for this overlay to line up correctly?
+
+# Part C — Coordinate Reference Systems
+
+## Task 7 — Reprojecting to an equal-area projection
+
+Every map projection distorts something — area, shape, distance, or direction — and a straightforward latitude/longitude plot is particularly bad for comparing *areas* across North America. The Albers Equal Area projection, by design, doesn't have that problem.
+
+::: {.callout-important title="📝 Task 7"}
+Define the Albers Equal Area proj4 string for North America, use it to reproject both `wrld_simpl` and `NoAmPoly`, check the new CRS, and plot the reprojected North America polygon.
+The proj4 string for AEA North America: `"+proj=aea +lat_1=20 +lat_2=60 +lat_0=40 +lon_0=-96 +x_0=0 +y_0=0 +datum=NAD83 +units=m +no_defs"`.
+:::
+
+```{r}
+#| label: t7-sol
+# Defining the Albers Equal Area (AEA) proj 4 string for North America
+# Reprojecting wrld_smpl and Nort_America
+NoAm.proj4 <- st_transform(North_America, "+proj=aea +lat_1=20 +lat_2=60 +lat_0=40 +lon_0=-96 +x_0=0 +y_0=0 +datum=NAD83 +units=m +no_defs")
+wrld.proj4 <- st_transform(wrld_simpl, "+proj=aea +lat_1=20 +lat_2=60 +lat_0=40 +lon_0=-96 +x_0=0 +y_0=0 +datum=NAD83 +units=m +no_defs")
+
+# check the new CRS
+st_crs(NoAm.proj4)
+
+# plot the reprojected North America
+ggplot() +
+  geom_sf(data = NoAm.proj4, color = "black") + 
+  labs(title = "North America", x = "longitude", y = "latitude") +
+  theme_minimal()
+```
+
+**Guiding question:** Every `st_transform()` call above reprojects a vector (polygon) object. Looking ahead to Part D, do you expect the exact same function and syntax to work for reprojecting a raster — or does a grid of cells need something different?
+
+# Part D — From Data Frame to Spatial Object
+
+## Task 8 — Building an `sf` point object
+
+So far, `Bigfoot.dta` has been a data frame with two numeric columns that *happen* to be coordinates — not yet a spatial object `sf` itself understands.
+
+::: {.callout-important title="📝 Task 8"}
+Convert `Bigfoot.dta` into a proper `sf` POINT object, telling it which columns hold the coordinates and which CRS they're in (WGS84, EPSG code 4326). Confirm its class and CRS.
+:::
+
+```{r}
+#| label: t8-sol
+# Look at task 6! There I did convert it.
+
+# Checking the class
+class(bigfoot.ll)
+st_crs(bigfoot.ll)
+```
+
+
+**Guiding question:** Before this step, `plot(Bigfoot.dta[, c("Lon","Lat")])` in Task 3 worked fine without ever mentioning a CRS. What does declaring `crs = 4326` here actually buy you that a bare pair of numeric columns doesn't have?
+
+## Task 9 — Matching the points to the polygon's projection
+
+::: {.callout-important title="📝 Task 9"}
+Transform `Bigfoot.SpaPnt` into the same Albers Equal Area projection as `NoAmPoly.AEA`, then plot the polygon with the reprojected points on top.
+:::
+
+```{r}
+#| label: t9-sol
+
+# transforming bigfoot.ll into AEA proj4
+bigfoot.proj4 <- st_transform(bigfoot.ll, "+proj=aea +lat_1=20 +lat_2=60 +lat_0=40 +lon_0=-96 +x_0=0 +y_0=0 +datum=NAD83 +units=m +no_defs")
+
+# plotting the North America and bigfoot with the AEA projection
+ggplot() +
+  geom_sf(data = NoAm.proj4, color = "black") +
+  geom_sf(data = bigfoot.proj4,
+             color = "steelblue", size = 2, alpha = 0.5) +
+  labs(title = "Bigfoot sightings in North America", x = "longitude", y = "latitude") +
+  theme_minimal()
+```
+
+
+**Guiding question:** Task 6 overlaid a plain data frame on an `sf` polygon and it looked fine. Now you've gone to the trouble of making the points a proper, reprojected `sf` object first. What could go visibly wrong in Task 6's approach that this task's approach protects you from?
+
+# Part E — Raster Data
+
+## Task 10 — Loading a raster
+
+Climate data doesn't come as points or polygons — it comes as a continuous grid. That's what `terra` is for.
+
+::: {.callout-important title="📝 Task 10"}
+Load a WorldClim bioclimatic raster (`wc2.1_10m_bio_1.tif` — annual mean temperature) with `terra::rast()`.
+
+Print it, check its CRS, and check how many layers it has.
+:::
+
+```{r}
+#| label: t10-sol
+
+# loading the data
+worldclim <- terra::rast("wc2.1_10m_bio_1.tif")
+
+# Printing the object
+worldclim
+
+# Checking its CRS
+crs(worldclim) # It uses the crs WGS 84: "EPSG",4326
+st_crs(worldclim)
+class(worldclim)
+
+# checking number of layers
+nlyr(worldclim) # it has only 1 layer
+```
+
+
+**Guiding question:** `sf` objects use `st_crs()`; `terra` objects use `crs()`. Why might two packages, covering two different spatial data models, end up with two different function names for what is conceptually the same check?
+
+## Task 11 — Cropping and masking to North America
+
+A global raster is far more detail than needed for a North-America-only question — and its edges are a rectangle, not a coastline.
+
+::: {.callout-important title="📝 Task 11"}
+Reproject `NoAmPoly` to WGS84 (to match the raster's CRS), then crop the raster to North America's extent, mask it to North America's actual shape, and plot the result.
+
+Rember that you can crop a vector using the `st_crop()` function for the `sf` package, Or the `crop()` function for the `terra` package(), and mask a vector using the `st_intersection()` or `mask()` functions from the `sf` and `terra` packages.
+:::
+
+```{r}
+#| label: t11-sol
+
+# checking crs 
+st_crs(North_America) # it already has the WGS84 crs.
+
+# cropping the Raster to North America
+noam_clim <- crop(worldclim, North_America, mask = TRUE)
+
+# plotting the croped rastermap
+plot(noam_clim)
+
+# cropping without masking
+noam_clim_nomask <- crop(worldclim, North_America)
+plot(noam_clim_nomask) # without masking it still includes all the northern hemisphere 
+```
+
+
+**Guiding question:** `crop()` alone, without `mask()`, would already shrink the raster to roughly North America's bounding box. What would the map still look wrong about, if you stopped after `crop()` and skipped `mask()`?
+
+## Task 12 — Reprojecting the raster
+
+::: {.callout-important title="📝 Task 12"}
+Reproject `NoAm.C.Bioclim` into the Albers Equal Area projection from Part C, saving the result to a `.tif` file so it only needs computing once. for this you will need to use the `project()` function from the `terra` package and define the `filename` argument - use `wc2.1_10m_bio_1_Proj.tif` as a name to keep the naming conventions.
+
+Finish by plotting it with the Albers-projected North America outline on top.
+:::
+
+
+```{r}
+#| label: t12-sol
+
+# Making an object for the projection
+aea_crs<- "+proj=aea +lat_1=20 +lat_2=60 +lat_0=40 +lon_0=-96 +x_0=0 +y_0=0 +datum=NAD83 +units=m +no_defs"
+
+
+# projecting the raster
+noam_clim.proj4 <- terra::project(noam_clim, aea_crs,
+                               filename = "wc2.1_10m_bio_1_Proj.tif",
+                               overwrite = TRUE)
+
+# Plotting newly projected raster on North America outline.
+plot(noam_clim.proj4)
+
+ggplot() +
+  geom_spatraster(data = noam_clim.proj4) + # I had to load the package "tidyterra" for this geom.
+  geom_sf(data = NoAm.proj4, fill = NA, color = "black") +
+  scale_fill_viridis_c(na.value = "transparent", name = "Mean temp (°C)") +
+  coord_sf(xlim = c(-4500000, 3500000),
+           ylim = c(-2500000, 4500000),
+           datum = NULL) +
+  labs(title = "Climate in North America", x = "X (m)", y = "Y (m)") +
+  theme_minimal()
+
+```
+
+**Guiding question:** Task 7 reprojected a polygon; this task reprojects a raster covering the same area. Why does reprojecting a raster need to recompute every cell's value (resampling), where reprojecting a polygon just recalculates the coordinates of its boundary?
+
+# Part F — Extracting Raster Values at Points
+
+## Task 13 — What's the temperature where Bigfoot was seen?
+
+::: {.callout-important title="📝 Task 13"}
+Extract the bioclimatic raster value at each Bigfoot sighting location using the `terra::extract()` function.
+
+Look at the first few rows and the dimensions of the result.
+:::
+
+```{r}
+#| label: t13-sol
+
+# Extract climate data at each bigfoot sighting
+
+## Check, if crs matches
+same.crs(noam_clim.proj4, bigfoot.proj4) # TRUE
+
+# Extracting environmental data from a raster to a vector
+BFT_clim <- terra::extract(noam_clim.proj4, bigfoot.proj4, fun = mean, na.rm = TRUE)
+
+BFT_clim # Looking at the first few rows
+dim(BFT_clim) # Looking at dimensions of the bigfoot sighting with climate
+dim(bigfoot.proj4) # Checking if bigfoot sightings has equal as many rows as the new object. It does.
+```
+
+**Guiding question:** `dim(BFC)` should show the same number of rows as `Bigfoot.SpaPnt` has points. What would it mean, practically, if a sighting's row in `BFC` came back as `NA` instead of a temperature value?
+
+## Task 14 — Finding the missing values
+
+::: {.callout-important title="📝 Task 14"}
+Find which rows (if any) in `BFC` have missing values — try it one way with base `apply()`, and one way with `dplyr`.
+
+:::
+
+```{r}
+#| label: t14-sol
+
+# Finding missing values
+
+## With base 'apply()'
+BFC_na.rows <- apply(BFT_clim, 1, function(row) any(is.na(row)))
+sum(BFC_na.rows) # How many rows are na. 3 rows
+which(BFC_na.rows)   # row numbers with missing values. Rows: 3595, 3599, 3682
+BFT_clim[BFC_na.rows, ]   # the rows themselves
+
+## with `dplyr`
+BFT_clim |>
+  mutate(row = row_number()) |>   # getting row numbers of NA values
+  filter(if_any(everything(), is.na)) # 
+
+```
+
+**Guiding question:** Task 13's guiding question asked what a missing raster value would mean. Now that you can see which specific rows are affected, what real-world reason (think about where the raster actually has data, versus where a GPS coordinate might fall) would explain an `NA` at a point location?
+
+## Task 15 — Mapping the missing points
+
+::: {.callout-important title="📝 Task 15"}
+Plot all the (reprojected) Bigfoot sightings in red, and highlight the two points with missing climate data (row numbers 3595 and 3682) in larger black points on top.
+:::
+
+```{r}
+#| label: t15-sol
+
+# First i make an object with the missing points (I have three)
+na_pt <- bigfoot.proj4[c(3595, 3599, 3682),]
+
+# First plotting all sights in red, then adding larger black points on missing values
+ggplot() +
+  geom_sf(data = NoAm.proj4, color = "grey40") +
+  geom_sf(data = bigfoot.proj4, color = "red", size = 1, alpha = 0.6) +
+  geom_sf(data = na_pt, color = "black", size = 4, alpha = 0.6) +
+  coord_sf(datum = NULL) +
+  labs(title = "Bigfoot sightings in North America",
+       subtitle = "Black = points with missing climate data",
+       x = "X (m)", y = "Y (m)") +
+  theme_minimal()
+
+```
+
+**Guiding question:** Picture where those two black points land relative to the North America outline. Does their position support the explanation you gave for Task 14's guiding question?
+
+# Part G — A Publication-Quality Map
+
+## Task 16 — Combining raster, polygon, and points in `ggplot2`
+
+::: {.callout-important title="📝 Task 16"}
+Using `ggplot2` (with `tidyterra` for raster support), build one map with three layers: the Albers-projected temperature raster, the North America outline, and the Bigfoot points — with a proper colour scale, title, theme, and axis labels, zoomed to the extent of the sightings.
+For this, you will need to use the `geom_spatraster()` function from the `tidyterra` package, and the `geom_sf()` function from the `ggplot2` package - all within the `ggplot()` function.
+Rember to load the `tidyterra` package first.
+:::
+
+```{r}
+#| label: t16-sol
+
+# Plotting a map with temperature raster + North America outline + Bigfoot points
+ggplot() +
+  geom_spatraster(data = noam_clim.proj4) +
+  geom_sf(data = NoAm.proj4, fill = NA, color = "black") +
+  geom_sf(data = bigfoot.proj4, color = "hotpink", size = 1, alpha = 0.6) +
+  scale_fill_viridis_c(na.value = "transparent", name = "Mean temp (°C)") +
+  coord_sf(xlim = c(-4500000, 3500000),
+           ylim = c(-2500000, 4500000),
+           datum = NULL) +
+  labs(title = "Bigfoot sightings in North America including climate data",
+       subtitle = "Pink = Bigfoot sightings",
+       x = "X (m)", y = "Y (m)") +
+  theme_minimal()
+
+```
+
+**Guiding question:** Every other plot in this practical used base R's `plot()`. What does layering `geom_spatraster()` + two `geom_sf()` calls get you here that stacking three separate `plot(..., add = TRUE)` calls wouldn't as easily?
+
+# Part H — Capstone Challenge
+
+## Task 17 — Put it all together: Bigfoot in the USA
+
+::: {.callout-important title="📝 Task 17"}
+a) Filter the Bigfoot sightings down to just those inside the United States — try it two ways: a spatial intersection with the USA polygon, and a non-spatial filter on a `STATE_NAME`-type column already in the data.
+
+b) Extract elevation (`wc2.1_10m_elev.tif`) at those USA sightings.
+
+c) Map them coloured by elevation.
+
+d) Compute summary statistics (mean/SD/min/max) across all the bioclim variables extracted in Task 13, plus annual mean temperature specifically, converted to °C.
+:::
+
+
+```{r}
+#| label: t17.a-sol
+
+# a) Filter the Bigfoot sightings down to just those inside the United States — try it two ways:
+
+## a spatial intersection with the USA polygon: 
+ # Making a polygon of just USA
+usa <- NoAm.proj4 |> filter(name_en == "United States of America")
+
+ # checking for same crs
+st_crs(usa) == st_crs(bigfoot.proj4)    # TRUE
+
+ # default predicate: st_intersects
+bigfoot_usa_spt <- st_filter(bigfoot.proj4, usa)        
+
+
+## and a non-spatial filter on a `STATE_NAME`-type column already in the data.
+# loking at what the colums "STATE_NAME" contains
+unique(bigfoot.proj4$STATE_NAME)
+
+# looking for na's
+sum(is.na(bigfoot.proj4$STATE_NAME)) # no na's
+
+# filtering for US-state names 
+bigfoot_usa_state <- bigfoot.proj4 |>
+  filter(STATE_NAME %in% c(state.name, "District of Columbia"))
+bigfoot_usa_state
+
+
+## comparing the results from the two methods with each other
+nrow(bigfoot_usa_spt) # 3593 rows
+nrow(bigfoot_usa_state) # 3592 rows
+
+# which sightings are in one result but not the other
+anti_join(st_drop_geometry(bigfoot_usa_state),
+          st_drop_geometry(bigfoot_usa_spt))
+```
+
+```{r}
+#| label: t17.b-sol
+# b) Extract elevation (`wc2.1_10m_elev.tif`) at those USA sightings.
+# loading the data
+worldelev <- terra::rast("wc2.1_10m_elev.tif")
+
+# Data exploration 
+worldelev # Printing the object
+st_crs(worldelev) # It uses the crs WGS 84: "EPSG",4326
+class(worldelev) # Its ia spatraster from terra.
+nlyr(worldelev) # it has only 1 layer
+plot(worldelev) # plotting worldelev
+
+## Check, usa and world elev crs match
+same.crs(worldelev, bigfoot_usa_spt) # FALSE
+
+# Projecting AEA on to the raster elevation map
+world_elev.proj4 <- terra::project(worldelev, aea_crs,
+                               filename = "wc2.1_10m_elev_Proj.tif",
+                               overwrite = TRUE)
+## Check, usa and world elev crs match
+same.crs(world_elev.proj4, bigfoot_usa_spt) # TRUE
+
+# Extracting environmental data from a raster to a vector
+BFT_elev <- terra::extract(world_elev.proj4, bigfoot_usa_spt, fun = mean, na.rm = TRUE)
+
+BFT_elev # Looking at the first few rows
+dim(BFT_elev) # Looking at dimensions of the bigfoot sighting with climate
+dim(bigfoot_usa_spt) # Checking if bigfoot sightings in USA has equal as many rows as the new object. It does.
+
+```
+
+```{r}
+#| label: t17.c-sol
+# c) Map bigfoot sightings in USA coloured by elevation.
+
+# Adding elevation values from BFT_elev to the bigfoot_usa_spt sightings
+names(BFT_elev)    # check the column name
+bigfoot_usa_spt$elev <- BFT_elev[, 2] # Adding elev data to usa bigfoot sightings
+
+
+# Plotting a map with temperature raster + North America outline + Bigfoot points
+ggplot() +
+  geom_sf(data = NoAm.proj4, fill = NA, color = "black") +
+  geom_sf(data = bigfoot_usa_spt, aes(color = elev), size = 1, alpha = 0.6) +
+  scale_color_viridis_c(na.value = "transparent", name = "Elevation (m)") +
+  coord_sf(xlim = c(-4500000, 3500000),
+           ylim = c(-2500000, 4500000),
+           datum = NULL) +
+  labs(title = "Bigfoot sightings in North America including elevation",
+       x = "X (m)", y = "Y (m)") +
+  theme_minimal()
+
+```
+
+```{r}
+#| label: t17.d-sol
+# d) Compute summary statistics (mean/SD/min/max) across all the bioclim variables extracted in Task 13, plus annual mean temperature specifically, converted to °C.
+
+bio1 <- BFT_clim$wc2.1_10m_bio_1
+
+c(mean = mean(bio1, na.rm = TRUE),
+  sd   = sd(bio1,   na.rm = TRUE),
+  min  = min(bio1,  na.rm = TRUE),
+  max  = max(bio1,  na.rm = TRUE))
+
+# There is only one bioclim variable from task 13, and that is temperature, which already is in celcius.
+
+```
+
+**Guiding question:** Method 1 and Method 2 in part (a) could, in principle, disagree with each other — returning different sets of sightings. Under what circumstances might a `STATE_NAME`-based filter and a geometric `st_intersection()` filter give genuinely different answers?
+
+# Looking back
+
+Seventeen tasks, moving through the two faces of spatial data in R:
+
+- **Vector data (`sf`)** — points and polygons alike are data frames with a geometry column bolted on, which is exactly why `dplyr` verbs like `filter()` work on them unchanged.
+- **Raster data (`terra`)** — a grid of cells needs its own toolkit (`crop()`, `mask()`, `project()`), because reprojecting or resampling a continuous surface is a fundamentally different computation from recalculating a boundary's coordinates.
+- **A CRS is not optional bookkeeping** — every overlay, crop, mask, and extraction in this practical only works because two objects agreed on the same coordinate system first; `st_crs()` and `crs()` exist to let you check that before something silently lines up wrong.
+- **`extract()` is the bridge between the two worlds** — turning a continuous raster surface into a per-point attribute column, which is what made asking "what climate does Bigfoot prefer?" answerable at all.
+
+## Key functions reference
+
+| Task | Function | Package |
+|------|----------|---------|
+| Read CSV | `read.csv()` | base R |
+| Create sf object | `st_as_sf()` | sf |
+| Transform CRS (vector) | `st_transform()` | sf |
+| Extract geometry | `st_geometry()` | sf |
+| Get coordinates | `st_coordinates()` | sf |
+| Check CRS | `st_crs()` / `crs()` | sf / terra |
+| Read raster | `rast()` | terra |
+| Crop raster | `crop()` | terra |
+| Mask raster | `mask()` | terra |
+| Transform CRS (raster) | `project()` | terra |
+| Extract raster values at points | `extract()` | terra |
+| Get country polygons | `ne_countries()` | rnaturalearth |
+

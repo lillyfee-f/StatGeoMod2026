@@ -1,0 +1,168 @@
+---
+title: "Forest Bird Diversity in Fragmented Landscapes: Exam Practice"
+author: "Your Name"
+date: today
+lang: en-GB
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    code-fold: false
+    code-tools: true
+    code-copy: true
+    embed-resources: true
+    smooth-scroll: true
+execute:
+  warning: false
+  message: false
+---
+
+```{=html}
+<!--
+HOW TO USE THIS TEMPLATE
+=========================
+This is a skeleton, not a finished report. Every section below tells you
+WHAT belongs there and WHY, but none of it does the thinking for you.
+Replace the italic prompts with your own text, and the commented-out code
+chunks with your own code. Delete prompts once you've addressed them so
+the final rendered document reads as a clean, standalone piece of work.
+-->
+```
+
+## Introduction
+
+*In 2-4 sentences, introduce the system: forest fragmentation, patch characteristics, and livestock grazing as drivers of bird diversity in Victoria, Australia. End with one sentence stating the specific question your analysis addresses.*
+
+### Hypothesis
+
+*State your hypothesis as a chain of reasoning (mechanism), not just a predicted direction. Separate the hypothesis (the "why") from the prediction (the "what you expect to see in the data") so your reader can evaluate the logic, not just the result.*
+
+> **Hypothesis:** *(the ecological/biological reasoning)*
+>
+> **Prediction:** *(what pattern in the data would support that reasoning)*
+
+## Data Exploration
+
+### Load packages and data
+
+```{r}
+#| label: setup
+
+# library(tidyverse)
+# library(readr)
+# ...
+
+# birds <- read_csv("forest_birds.csv")
+```
+
+*Before writing any code below, make sure you've read `forest_birds_metadata.txt` in full — including the data-cleaning and ecological notes at the end. Summarise here, in your own words, what each variable you plan to use represents and what data type it is (continuous, count, categorical).*
+
+### Response variable
+
+*Examine the distribution of your response variable (e.g. species richness). Is it a count? Are zeros common? Does its spread suggest a particular family/distribution for later modelling?*
+
+```{r}
+#| label: explore-response
+
+# hist(...) / ggplot(...) 
+```
+
+### Predictors
+
+*Examine the distribution/range of each predictor you plan to use. Look for outliers or unusual observations.*
+
+```{r}
+#| label: explore-predictors
+
+```
+
+### Covariance and collinearity
+
+*Explore relationships between your response and each predictor, and between predictors themselves. Flag any pair of predictors that may be collinear or that may represent the same underlying process rather than independent ones.*
+
+```{r}
+#| label: covariance
+
+# pairs(...) / cor(...) / GGally::ggpairs(...)
+```
+
+### Data quality checks
+
+*Note here: missing values, excess zeros, any observations that look like they don't belong, and how you plan to handle them (and why).*
+
+## Model Planning
+
+*Before fitting anything, decide and justify:*
+
+- *Expected shape of the relationship (linear? non-linear? interaction terms?)*
+- *Likely distribution family given what you found in Data Exploration*
+- *Which assumptions this model type makes, particularly about the residuals, and how you will check them*
+
+## Methods
+
+*Describe, in prose, what you actually did: software/package versions, model structure, and how you will extract the relevant estimate(s) from the model output to evaluate your hypothesis.*
+
+### Model specification
+
+*Present the model in words AND in mathematical notation, e.g.:*
+
+$$
+\text{richness}_i \sim \text{Poisson}(\lambda_i), \quad
+\log(\lambda_i) = \beta_0 + \beta_1 \cdot \text{patch\_area}_i + \dots
+$$
+
+```{r}
+#| label: fit-model
+
+# model <- glm(..., family = ..., data = birds)
+```
+
+## Model Validation
+
+*Check the assumptions you identified above. Confirm the model explains meaningfully more variation than a null (intercept-only) model.*
+
+```{r}
+#| label: validate-model
+
+# performance::check_model(model)
+# anova(null_model, model, test = "Chisq")
+```
+
+*Summarise in 2-3 sentences whether the model is adequate, and note any caveats.*
+
+## Results
+
+*Present only the output relevant to your hypothesis. Favour effect sizes and their uncertainty over p-values alone — a reader should come away knowing the magnitude of the effect, not just whether it was "significant".*
+
+```{r}
+#| label: results-table
+
+# broom::tidy(model, conf.int = TRUE)
+```
+
+```{r}
+#| label: results-figure
+
+# ggplot(...) 
+```
+
+### Predictions
+
+*Optional but encouraged: generate model predictions across the range of your key predictor(s), holding others at sensible values, to illustrate the estimated effect visually.*
+
+```{r}
+#| label: predictions
+
+# newdata <- expand.grid(...)
+# predict(model, newdata, type = "response", se.fit = TRUE)
+```
+
+## Discussion
+
+*Return explicitly to your hypothesis: was it supported, partially supported, or not supported? What is the ecological interpretation of the effect size you found? What are the limitations of your data or model, and what would you do differently with more time or data?*
+
+## References
+
+*Packages and any external sources used.*
